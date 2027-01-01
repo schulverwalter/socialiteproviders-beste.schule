@@ -7,7 +7,7 @@ The package has two providers:
 | Provider | Protocol | `getId()` |
 | --- | --- | --- |
 | `OpenIdProvider` | OpenID Connect with PKCE, state, nonce and a verified ID token | the permanent account id |
-| `Provider` | OAuth2, for applications that haven't switched yet | the username, which can change |
+| `Provider` | OAuth2, for applications that haven't switched yet | the username |
 
 Use `OpenIdProvider` in new applications.
 
@@ -71,7 +71,7 @@ $user->getRaw();         // all the data of the endpoint
 $user->accessTokenResponseBody['id_token'];
 ```
 
-- Recognise people by `getId()` only. Usernames and email addresses can change.
+- Recognise people by `getId()` only.
 - Link an existing account by its email address only when `email_verified` is true and your application has confirmed the address too.
 - `school['customer']` is true only when beste.schule confirms it. Missing data counts as false, as it does for `email_verified`.
 
