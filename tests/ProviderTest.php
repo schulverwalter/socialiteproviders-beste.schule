@@ -16,7 +16,7 @@ class ProviderTest extends TestCase
 
     public function test_the_oauth_provider_keeps_its_behaviour(): void
     {
-        $query = $this->authorizeQuery();
+        $query = $this->authorizeQuery($this->driver());
         $this->assertSame(['client_id', 'redirect_uri', 'scope', 'response_type', 'state'], array_keys($query));
         $this->assertSame('', $query['scope']);
 
@@ -28,8 +28,8 @@ class ProviderTest extends TestCase
             'students' => [],
         ];
         $user = $this->driver(['code' => 'code', 'state' => $query['state']], [
-            ['access_token' => 'token', 'expires_in' => 60],
-            ['data' => $data],
+            '/oauth/token' => ['access_token' => 'token', 'expires_in' => 60],
+            '/api/user' => ['data' => $data],
         ])->user();
 
         $this->assertSame('mmuster', $user->getId());
@@ -37,6 +37,6 @@ class ProviderTest extends TestCase
         $this->assertSame('Maria Muster', $user->getName());
         $this->assertSame('mmuster@besteschule.local', $user->getEmail());
         $this->assertSame($data, $user->getRaw());
-        $this->assertSame('https://beste.test/api/user', (string) $this->sent[1]['request']->getUri());
+        $this->assertSame(['https://beste.test/oauth/token', 'https://beste.test/api/user'], $this->sentTo());
     }
 }

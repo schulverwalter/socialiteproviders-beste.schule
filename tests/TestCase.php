@@ -3,14 +3,15 @@
 namespace SocialiteProviders\BesteSchule\Tests;
 
 use GuzzleHttp\Client;
-use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
+use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Http\Request;
 use Laravel\Socialite\Facades\Socialite;
 use Laravel\Socialite\SocialiteServiceProvider;
 use Laravel\Socialite\Two\AbstractProvider;
+use Psr\Http\Message\RequestInterface;
 use SocialiteProviders\Manager\ServiceProvider;
 use SocialiteProviders\Manager\SocialiteWasCalled;
 
@@ -44,6 +45,8 @@ abstract class TestCase extends \Orchestra\Testbench\TestCase
 
     /**
      * Get a new driver for a request with the given query, in the session of the test.
+     *
+     * @param array<string, array> $responses the responses of beste.schule by path
      */
     protected function driver(array $query = [], array $responses = []): AbstractProvider
     {
@@ -51,21 +54,28 @@ abstract class TestCase extends \Orchestra\Testbench\TestCase
         $request->setLaravelSession($this->app['session.store']);
         $this->app->instance('request', $request);
 
-        $stack = HandlerStack::create(new MockHandler(array_map(
-            fn (array $body) => new Response(200, ['Content-Type' => 'application/json'], json_encode($body)),
-            $responses
-        )));
+        $stack = HandlerStack::create(fn (RequestInterface $request) => Create::promiseFor(
+            new Response(200, ['Content-Type' => 'application/json'], json_encode($responses[$request->getUri()->getPath()]))
+        ));
         $stack->push(Middleware::history($this->sent));
 
         return Socialite::forgetDrivers()->driver('besteschule')->setHttpClient(new Client(['handler' => $stack]));
     }
 
     /**
+     * @return string[] the addresses of the requests sent to beste.schule
+     */
+    protected function sentTo(): array
+    {
+        return array_map(fn (array $sent) => (string) $sent['request']->getUri(), $this->sent);
+    }
+
+    /**
      * Start the sign-in and get the query that the browser sends to beste.schule.
      */
-    protected function authorizeQuery(?AbstractProvider $driver = null): array
+    protected function authorizeQuery(AbstractProvider $driver): array
     {
-        parse_str(parse_url(($driver ?? $this->driver())->redirect()->getTargetUrl(), PHP_URL_QUERY), $query);
+        parse_str(parse_url($driver->redirect()->getTargetUrl(), PHP_URL_QUERY), $query);
 
         return $query;
     }

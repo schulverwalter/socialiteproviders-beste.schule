@@ -2,23 +2,16 @@
 
 namespace SocialiteProviders\BesteSchule;
 
-use Firebase\JWT\JWK;
-use Firebase\JWT\JWT;
 use Illuminate\Support\Arr;
-use Illuminate\Support\Str;
-use Throwable;
+use InvalidArgumentException;
+use SocialiteProviders\OpenIDConnect\Provider as OpenIdConnectProvider;
 
 /**
- * Signs in with OpenID Connect: PKCE, state, nonce and a verified ID token.
+ * Signs in with OpenID Connect. The parent verifies the ID token, this class loads and maps the person.
  */
-class OpenIdProvider extends Provider
+class OpenIdProvider extends OpenIdConnectProvider
 {
-    private const NONCE_KEY = 'besteschule_nonce';
-
-    /**
-     * Seconds the clocks of both servers may differ.
-     */
-    private const LEEWAY = 60;
+    public const IDENTIFIER = 'BESTESCHULE';
 
     /**
      * {@inheritdoc}
@@ -26,162 +19,118 @@ class OpenIdProvider extends Provider
     protected $scopes = ['openid', 'api:read'];
 
     /**
-     * {@inheritdoc}
-     */
-    protected $usesPKCE = true;
-
-    /**
-     * {@inheritdoc}
-     */
-    public static function additionalConfigKeys()
-    {
-        return [...parent::additionalConfigKeys(), 'url', 'issuer', 'jwks_uri'];
-    }
-
-    /**
-     * Without the scope `openid` there is no ID token, so it is always requested.
+     * Keys that weaken the verification, such as `verify_jwt` or `use_nonce`, are left out on purpose.
      *
-     * @return array
+     * {@inheritdoc}
      */
-    public function getScopes()
+    public static function additionalConfigKeys(): array
     {
-        return array_values(array_unique(['openid', ...parent::getScopes()]));
+        return ['url', 'userinfo_uri', 'http_timeout', 'http_connect_timeout', 'proxy'];
     }
 
     /**
      * {@inheritdoc}
      */
-    public function user()
+    protected function configDefaults(array $config): array
     {
-        if ($this->user) {
-            return $this->user;
-        }
+        $url = rtrim(($config['url'] ?? null) ?: config('services.besteschule.url') ?: 'https://beste.schule', '/');
 
-        $user = parent::user();
+        return [
+            'base_url' => $url,
+            // Without this, the parent skips the check when the discovery document has no issuer.
+            'issuer' => $url,
+            'jwt_algorithm' => 'RS256',
+            'token_auth_method' => 'client_secret_post',
+            'userinfo_uri' => 'api/me',
+            'clock_skew' => 60,
+        ];
+    }
 
-        // Only a verified person is kept, also when the application catches the exception.
-        $this->user = null;
+    final protected function shouldVerifyJwt(): bool
+    {
+        return true;
+    }
 
-        $subject = $this->verifyIdToken((string) Arr::get($this->credentialsResponseBody, 'id_token'));
+    final protected function usesNonce(): bool
+    {
+        return true;
+    }
 
-        if ((string) $this->accountId($user->getRaw()) !== $subject) {
-            throw new InvalidIdTokenException('The ID token and the user data belong to different accounts.');
-        }
-
-        return $this->user = $user;
+    final protected function usesPKCE(): bool
+    {
+        return true;
     }
 
     /**
      * {@inheritdoc}
      */
-    protected function getCodeFields($state = null)
+    protected function validateIdTokenClaims($payload, ?string $alg, ?string $accessToken): void
     {
-        $this->request->session()->put(self::NONCE_KEY, $nonce = Str::random(40));
+        parent::validateIdTokenClaims($payload, $alg, $accessToken);
 
-        return [...parent::getCodeFields($state), 'nonce' => $nonce];
-    }
-
-    /**
-     * Verify the ID token and get the account id it was issued for.
-     *
-     * @throws InvalidIdTokenException
-     */
-    protected function verifyIdToken(string $idToken): string
-    {
-        $nonce = $this->request->session()->pull(self::NONCE_KEY);
-        $claims = $this->decodeIdToken($idToken);
-
-        $errors = array_keys(array_filter([
-            'iss' => ($claims['iss'] ?? null) !== $this->getIssuer(),
-            'aud' => array_map(strval(...), Arr::wrap($claims['aud'] ?? null)) !== [(string) $this->clientId],
-            'exp' => ! isset($claims['exp']),
-            'nonce' => ! is_string($nonce) || ! hash_equals($nonce, (string) ($claims['nonce'] ?? '')),
-            'sub' => ! is_string($claims['sub'] ?? null) || $claims['sub'] === '',
-        ]));
-
-        if ($errors) {
-            throw new InvalidIdTokenException('The ID token has invalid claims: '.implode(', ', $errors).'.');
-        }
-
-        return $claims['sub'];
-    }
-
-    /**
-     * Check the signature and the times of the ID token.
-     *
-     * @return array<string, mixed>
-     */
-    private function decodeIdToken(string $idToken): array
-    {
-        $leeway = JWT::$leeway;
-        JWT::$leeway = self::LEEWAY;
-
-        try {
-            return (array) JWT::decode($idToken, JWK::parseKeySet($this->getKeySet()));
-        } catch (Throwable $exception) {
-            throw new InvalidIdTokenException('The ID token could not be verified.', previous: $exception);
-        } finally {
-            JWT::$leeway = $leeway;
+        // The parent accepts other audiences next to this client, but none of them is trusted.
+        if (Arr::wrap($payload->aud) !== [$this->clientId]) {
+            throw new InvalidArgumentException('JWT: Untrusted additional audience.', 401);
         }
     }
 
     /**
-     * Get the public keys that beste.schule signs its ID tokens with.
-     *
-     * @return array
+     * The parent loads the user data only when the ID token has no email address, but it is always needed.
      */
-    protected function getKeySet()
+    protected function hasEmptyEmail(array|\stdClass $payload): bool
     {
-        $response = $this->getHttpClient()->get($this->getBesteSchulePassportUrl('jwks_uri'));
-
-        return (array) json_decode($response->getBody()->getContents(), true);
+        return true;
     }
 
-    protected function getIssuer(): string
+    protected function getUserInfoUrl(): string
     {
-        return rtrim($this->getConfig('issuer', $this->getBaseUrl()), '/');
-    }
-
-    protected function getBaseUrl(): string
-    {
-        $url = $this->getConfig('url') ?: config('services.besteschule.url') ?: 'https://beste.schule';
-
-        return rtrim($url, '/');
+        return $this->getBaseUrl().'/'.ltrim($this->getConfig('userinfo_uri'), '/');
     }
 
     /**
      * {@inheritdoc}
      */
-    protected function getBesteSchulePassportUrl($type)
+    protected function getUserByToken($token)
     {
-        return $this->getBaseUrl().'/'.ltrim($this->getConfig($type, [
-            'authorize_uri' => 'oauth/authorize',
-            'token_uri'     => 'oauth/token',
-            'userinfo_uri'  => 'api/me',
-            'jwks_uri'      => 'oauth/jwks',
-        ][$type]), '/');
+        $response = parent::getUserByToken($token);
+
+        return $response['data'] ?? $response;
     }
 
     /**
-     * Get the account id from the user data of the API (`id`) or of the userinfo endpoint (`sub`).
+     * Use only the loaded data, after the parent has compared its account with the one of the ID token.
      */
-    private function accountId(array $data): int|string|null
+    protected function mergeUserInfoClaims(array $claims, $userInfo): array
     {
-        return $data['sub'] ?? $data['id'] ?? null;
+        $data = is_array($userInfo) ? $userInfo : [];
+
+        parent::mergeUserInfoClaims($claims, ['sub' => $this->accountId($data)]);
+
+        return $data;
     }
 
     /**
-     * Map the user data of the API, or the claims of the userinfo endpoint.
-     *
-     * @return BesteSchuleUser
+     * Get the account id from the claims of the userinfo endpoint (`sub`) or the user data of the API (`id`).
+     */
+    private function accountId(array $data): ?string
+    {
+        $id = $data['sub'] ?? $data['id'] ?? null;
+
+        return is_scalar($id) ? (string) $id : null;
+    }
+
+    /**
+     * {@inheritdoc}
      */
     protected function mapUserToObject(array $user)
     {
-        $data = $user['data'] ?? $user;
-
-        return (new BesteSchuleUser())->setRaw($data)->map(
-            isset($data['sub']) ? $this->mapClaims($data) : $this->mapApiData($data)
-        );
+        return (new BesteSchuleUser())->setRaw($user)->map([
+            'id' => $this->accountId($user),
+            'avatar' => null,
+            'email' => ($user['email'] ?? null) ?: null,
+            'email_verified' => ($user['email_verified'] ?? null) === true,
+            ...(isset($user['sub']) ? $this->mapClaims($user) : $this->mapApiData($user)),
+        ]);
     }
 
     private function mapApiData(array $data): array
@@ -190,28 +139,20 @@ class OpenIdProvider extends Provider
         $school = $data['school'] ?? null;
 
         return [
-            'id'             => (string) $this->accountId($data),
-            'nickname'       => $data['username'] ?? null,
-            'name'           => trim(($person['forename'] ?? '').' '.($person['name'] ?? '')) ?: $data['username'] ?? null,
-            'email'          => $data['email'] ?? null,
-            'email_verified' => ($data['email_verified'] ?? null) === true,
-            'avatar'         => null,
-            'role'           => $data['config']['role'] ?? $data['role'] ?? null,
-            'school'         => $this->mapSchool($school['id'] ?? null, $school['name'] ?? null, $school['customer'] ?? null),
+            'nickname' => $data['username'] ?? null,
+            'name' => trim(($person['forename'] ?? '').' '.($person['name'] ?? '')) ?: $data['username'] ?? null,
+            'role' => $data['config']['role'] ?? $data['role'] ?? null,
+            'school' => $this->mapSchool($school['id'] ?? null, $school['name'] ?? null, $school['customer'] ?? null),
         ];
     }
 
     private function mapClaims(array $claims): array
     {
         return [
-            'id'             => (string) $this->accountId($claims),
-            'nickname'       => $claims['preferred_username'] ?? null,
-            'name'           => $claims['name'] ?? $claims['preferred_username'] ?? null,
-            'email'          => $claims['email'] ?? null,
-            'email_verified' => ($claims['email_verified'] ?? null) === true,
-            'avatar'         => null,
-            'role'           => $claims['roles'][0] ?? null,
-            'school'         => $this->mapSchool($claims['tenant_id'] ?? null, $claims['tenant_name'] ?? null, $claims['tenant_customer'] ?? null),
+            'nickname' => $claims['preferred_username'] ?? null,
+            'name' => $claims['name'] ?? $claims['preferred_username'] ?? null,
+            'role' => $claims['roles'][0] ?? null,
+            'school' => $this->mapSchool($claims['tenant_id'] ?? null, $claims['tenant_name'] ?? null, $claims['tenant_customer'] ?? null),
         ];
     }
 

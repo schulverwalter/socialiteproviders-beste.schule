@@ -75,7 +75,17 @@ $user->accessTokenResponseBody['id_token'];
 - Link an existing account by its email address only when `email_verified` is true and your application has confirmed the address too.
 - `school['customer']` is true only when beste.schule confirms it. Missing data counts as false, as it does for `email_verified`.
 
-An ID token that can't be verified throws an `InvalidIdTokenException`, and a wrong state throws Socialite's `InvalidStateException`.
+A failed sign-in throws an exception: Socialite's `InvalidStateException` for a wrong state, an `InvalidArgumentException` for an ID token that can't be verified or a sign-in that the person cancelled, and Guzzle's exceptions for failed requests.
+
+### What is verified
+
+[`socialiteproviders/openidconnect`](https://github.com/SocialiteProviders/OpenIDConnect) handles the protocol and verifies the ID token as described in [OpenID Connect Core, section 3.1.3.7](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation): signature, algorithm, issuer, audience, authorized party, times and nonce. It also handles the discovery document, PKCE and changed keys.
+
+`OpenIdProvider` adds these rules:
+
+- The signature check, the nonce and PKCE can't be switched off.
+- The issuer must be the configured `url`, the algorithm must be RS256, and the ID token must be for your application only.
+- The user data is loaded after the ID token is verified, and it must belong to the same account.
 
 ### Scopes and user data
 
@@ -103,11 +113,12 @@ There, `customer` comes from the claim `tenant_customer`. As long as the server 
 
 | Key | Default |
 | --- | --- |
-| `issuer` | the value of `url` |
-| `authorize_uri` | `oauth/authorize` |
-| `token_uri` | `oauth/token` |
 | `userinfo_uri` | `api/me` |
-| `jwks_uri` | `oauth/jwks` |
+| `http_connect_timeout` | 5 seconds |
+| `http_timeout` | 10 seconds |
+| `proxy` | none |
+
+`url` must use `https`. Only `localhost`, `127.0.0.1`, `::1` and `*.localhost` can use `http`. The discovery document and the keys are kept in the cache of the application for an hour. New keys are fetched as soon as an ID token uses them.
 
 ## Switching from `Provider` to `OpenIdProvider`
 
@@ -120,7 +131,11 @@ There, `customer` comes from the claim `tenant_customer`. As long as the server 
 
 `getRaw()` keeps its format, because `api/me` and `api/user` return the same data. The names of guardians are now their real names instead of the username.
 
-A test server or mock needs a key set at `oauth/jwks` and ID tokens that are signed with RS256 and contain `kid`, `nonce`, `iss`, `aud`, `sub` and `exp`.
+A test server or mock needs:
+
+- `.well-known/openid-configuration` with `authorization_endpoint`, `token_endpoint` and `jwks_uri`, where the addresses work from the application
+- a key set at the `jwks_uri`
+- ID tokens that are signed with RS256 and contain `kid` in the header and `iss` (the configured `url`), `aud`, `sub`, `exp` and `nonce`
 
 ## Tests
 
